@@ -9,11 +9,13 @@ import {
   Tray,
 } from 'electron';
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import type { Server } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { TaskHubDB, type SecretCodec } from './db';
 import { ReminderScheduler } from './scheduler';
 import { GoogleSyncService } from './googleSync';
+import { startLocalControl } from './localControl';
 import type {
   NoteInput,
   NotePatch,
@@ -34,6 +36,7 @@ let db: TaskHubDB;
 let scheduler: ReminderScheduler;
 let googleSync: GoogleSyncService;
 let autoSyncTimer: NodeJS.Timeout | null = null;
+let localControl: Server | undefined;
 
 function createAppIcon(): Electron.NativeImage {
   const candidates = [
@@ -145,7 +148,10 @@ function showMainWindow(focusTaskId?: string): void {
   mainWindow.show();
   mainWindow.focus();
   if (focusTaskId) {
-    mainWindow.webContents.send('app:focusTask', focusTaskId);
+    const { webContents } = mainWindow;
+    const notify = () => webContents.send('app:focusTask', focusTaskId);
+    if (webContents.isLoadingMainFrame()) webContents.once('did-finish-load', notify);
+    else notify();
   }
 }
 
@@ -356,6 +362,16 @@ if (!gotLock) {
     createTray();
     scheduler.start();
     configureAutoSync();
+    void startLocalControl({
+      db,
+      showTask: showMainWindow,
+      closeWindow: () => mainWindow?.close(),
+      quit: () => app.quit(),
+      notifyChanged: notifyRendererDataChanged,
+    }).then(server => {
+      if (isQuitting) server?.close();
+      else localControl = server;
+    }).catch(error => console.error('Controle local do TaskHub:', error));
 
     // Se iniciar junto com o Windows, sincroniza Google e exibe o resumo do dia
     setTimeout(async () => {
@@ -369,6 +385,7 @@ if (!gotLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    localControl?.close();
     scheduler?.stop();
     if (autoSyncTimer) clearInterval(autoSyncTimer);
   });
