@@ -1,0 +1,24 @@
+# Dependências e builds
+node_modules/
+dist/
+dist-electron/
+release/
+
+# Dados locais, banco e credenciais sensíveis
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+client_secret*.json
+google-credentials.json
+tokens.json
+
+# Arquivos internos do agente e contexto local
+.agents/
+contexto.md
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
