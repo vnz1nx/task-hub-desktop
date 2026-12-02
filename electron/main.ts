@@ -4,6 +4,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   safeStorage,
   shell,
   Tray,
@@ -15,8 +16,10 @@ import path from 'node:path';
 import { TaskHubDB, type SecretCodec } from './db';
 import { ReminderScheduler } from './scheduler';
 import { GoogleSyncService } from './googleSync';
+import { MobileSyncService } from './mobileSync';
 import { startLocalControl } from './localControl';
 import type {
+  MobileSyncDirection,
   NoteInput,
   NotePatch,
   ProjectInput,
@@ -29,19 +32,37 @@ import type {
 const APP_ID = 'com.marco.taskhub';
 const STARTED_AT_LOGIN = process.argv.includes('--autostart');
 
+// Preserva ~/.config/task-hub (e %APPDATA%\task-hub) mesmo após definir o nome exibido como TaskHub
+app.setPath('userData', path.join(app.getPath('appData'), 'task-hub'));
+app.setName('TaskHub');
+// TaskHub é uma UI 2D leve (listas/calendário): desativar GPU dedicada elimina o gpu-process (~140 MB + VRAM compartilhada) sem perda visual
+app.disableHardwareAcceleration();
+// Limita heap V8 e evita processos spare do Chromium sem afetar visual/fluidez
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=160');
+app.commandLine.appendSwitch('renderer-process-limit', '1');
+app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess,ScreenAIOCREnabled');
+if (process.platform === 'linux') {
+  app.setDesktopName('taskhub.desktop');
+  app.commandLine.appendSwitch('class', 'TaskHub');
+  app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+}
+
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let db: TaskHubDB;
 let scheduler: ReminderScheduler;
 let googleSync: GoogleSyncService;
+let mobileSync: MobileSyncService;
 let autoSyncTimer: NodeJS.Timeout | null = null;
+let startupTimer: NodeJS.Timeout | null = null;
 let localControl: Server | undefined;
 
 function createAppIcon(): Electron.NativeImage {
   const candidates = [
-    path.join(__dirname, '..', 'assets', 'icon.png'),
     path.join(process.resourcesPath, 'assets', 'icon.png'),
+    path.join(__dirname, '..', 'assets', 'icon.png'),
+    path.join(process.resourcesPath, 'icon.png'),
   ];
   for (const p of candidates) {
     if (existsSync(p)) {
@@ -76,14 +97,16 @@ function applyLinuxAutostart(enabled: boolean): void {
   mkdirSync(autostartDir, { recursive: true });
   const execBin = process.env.APPIMAGE || process.execPath;
   const escapedExec = execBin.includes(' ') ? `"${execBin}"` : execBin;
+  const needsNoSandbox = process.argv.includes('--no-sandbox') ? ' --no-sandbox' : '';
   const content = [
     '[Desktop Entry]',
     'Type=Application',
     'Version=1.0',
     'Name=TaskHub',
     'Comment=Organizador pessoal de tarefas, projetos e lembretes',
-    `Exec=${escapedExec} --autostart`,
-    'Icon=task-hub',
+    `Exec=${escapedExec}${needsNoSandbox} --autostart`,
+    'Icon=taskhub',
+    'StartupWMClass=TaskHub',
     'Terminal=false',
     'X-GNOME-Autostart-enabled=true',
     '',
@@ -155,6 +178,12 @@ function showMainWindow(focusTaskId?: string): void {
   }
 }
 
+function resolveWindowBackground(): string {
+  const theme = db?.getSettings().theme ?? 'system';
+  const useDark = theme === 'dark' || (theme === 'system' && nativeTheme.shouldUseDarkColors);
+  return useDark ? '#141517' : '#F6F5F0';
+}
+
 function createWindow(showImmediately = true): void {
   const icon = createAppIcon();
   mainWindow = new BrowserWindow({
@@ -162,18 +191,25 @@ function createWindow(showImmediately = true): void {
     height: 780,
     minWidth: 820,
     minHeight: 560,
-    show: showImmediately,
+    show: false,
     title: 'TaskHub',
     icon,
-    backgroundColor: '#F6F5F0',
+    backgroundColor: resolveWindowBackground(),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      backgroundThrottling: true,
     },
   });
+
+  if (showImmediately) {
+    mainWindow.once('ready-to-show', () => {
+      mainWindow?.show();
+    });
+  }
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
@@ -186,7 +222,9 @@ function createWindow(showImmediately = true): void {
     const settings = db.getSettings();
     if (!isQuitting && settings.minimizeToTray) {
       event.preventDefault();
-      mainWindow?.hide();
+      // Destrói o Renderer e libera RAM/VRAM ao recolher na bandeja (daemon/lembretes seguem 100% ativos no main process)
+      mainWindow?.destroy();
+      mainWindow = null;
     }
   });
 
@@ -203,6 +241,18 @@ function refreshTrayMenu(): void {
     {
       label: 'Mostrar resumo de hoje',
       click: () => scheduler.sendDailySummary(true),
+    },
+    {
+      label: 'Sincronizar com celular...',
+      click: () => {
+        showMainWindow();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          const { webContents } = mainWindow;
+          const notify = () => webContents.send('app:openMobileSync');
+          if (webContents.isLoadingMainFrame()) webContents.once('did-finish-load', notify);
+          else notify();
+        }
+      },
     },
     {
       label: 'Sincronizar Google agora',
@@ -326,6 +376,19 @@ function registerIpcHandlers(): void {
     return res;
   });
 
+  ipcMain.handle('mobileSync:status', () => mobileSync.getStatus());
+
+  ipcMain.handle(
+    'mobileSync:run',
+    async (_e, direction: MobileSyncDirection, serial?: string) => {
+      const res = await mobileSync.sync(direction, serial);
+      if (res.ok) {
+        notifyRendererDataChanged();
+      }
+      return res;
+    }
+  );
+
   ipcMain.handle('app:openExternal', (_e, url: string) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
       return shell.openExternal(url);
@@ -350,6 +413,7 @@ if (!gotLock) {
   app.whenReady().then(() => {
     db = new TaskHubDB(app.getPath('userData'), buildSecretCodec());
     googleSync = new GoogleSyncService(db);
+    mobileSync = new MobileSyncService(db);
     scheduler = new ReminderScheduler(
       db,
       (taskId) => showMainWindow(taskId),
@@ -358,7 +422,10 @@ if (!gotLock) {
     );
 
     registerIpcHandlers();
-    createWindow(!STARTED_AT_LOGIN);
+    // Em --autostart, sobe apenas o processo main + Tray + lembretes (janela criada sob demanda com ~0 VRAM)
+    if (!STARTED_AT_LOGIN) {
+      createWindow(true);
+    }
     createTray();
     scheduler.start();
     configureAutoSync();
@@ -366,15 +433,19 @@ if (!gotLock) {
       db,
       showTask: showMainWindow,
       closeWindow: () => mainWindow?.close(),
-      quit: () => app.quit(),
+      quit: () => {
+        isQuitting = true;
+        app.quit();
+      },
       notifyChanged: notifyRendererDataChanged,
     }).then(server => {
       if (isQuitting) server?.close();
       else localControl = server;
     }).catch(error => console.error('Controle local do TaskHub:', error));
 
-    // Se iniciar junto com o Windows, sincroniza Google e exibe o resumo do dia
-    setTimeout(async () => {
+    // Ao iniciar, sincroniza Google (se conectado) e exibe o resumo do dia
+    startupTimer = setTimeout(async () => {
+      if (isQuitting) return;
       if (db.getSettings().googleConnected) {
         await googleSync.syncNow();
         notifyRendererDataChanged();
@@ -388,6 +459,7 @@ if (!gotLock) {
     localControl?.close();
     scheduler?.stop();
     if (autoSyncTimer) clearInterval(autoSyncTimer);
+    if (startupTimer) clearTimeout(startupTimer);
   });
 
   app.on('window-all-closed', () => {

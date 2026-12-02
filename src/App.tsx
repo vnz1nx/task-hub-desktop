@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   CalendarClock,
-  CheckCircle2,
   FileText,
   FolderKanban,
   Inbox,
@@ -11,8 +10,10 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Smartphone,
   Sun,
 } from 'lucide-react';
+import appIconUrl from '../assets/icon.png';
 import type {
   AppSnapshot,
   NoteInput,
@@ -29,6 +30,7 @@ import { QuickAddTask } from './components/QuickAddTask';
 import { TaskRow } from './components/TaskRow';
 import { TaskDetailPanel } from './components/TaskDetailPanel';
 import { ProjectModal } from './components/ProjectModal';
+import { MobileSyncModal } from './components/MobileSyncModal';
 import { ProjectNotesView } from './components/ProjectNotesView';
 import { CalendarView } from './components/CalendarView';
 import { SettingsView } from './components/SettingsView';
@@ -49,14 +51,21 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showCompleted, setShowCompleted] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [mobileSyncOpen, setMobileSyncOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [today, setToday] = useState(() => todayKey());
+  const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
+      toastTimerRef.current = null;
     }, 3500);
   }, []);
 
@@ -74,9 +83,21 @@ export function App() {
       setSelectedTaskId(taskId);
       setView({ kind: 'all' });
     });
+    const offMobileSync = window.taskHub.onOpenMobileSync(() => {
+      setMobileSyncOpen(true);
+    });
+    const dayWatcher = window.setInterval(() => {
+      const current = todayKey();
+      setToday((prev) => (prev === current ? prev : current));
+    }, 60_000);
     return () => {
       offChanged();
       offFocus();
+      offMobileSync();
+      window.clearInterval(dayWatcher);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
     };
   }, [reload]);
 
@@ -95,8 +116,6 @@ export function App() {
       // Ignora se localStorage não estiver disponível
     }
   }, [snapshot?.settings.theme]);
-
-  const today = todayKey();
 
   const projectMap = useMemo(() => {
     return new Map((snapshot?.projects ?? []).map((p) => [p.id, p]));
@@ -130,7 +149,7 @@ export function App() {
         return t.dueDate !== null && t.dueDate <= today;
       }
       if (view.kind === 'upcoming') {
-        return t.dueDate !== null && t.dueDate >= today;
+        return t.dueDate !== null && t.dueDate > today;
       }
       if (view.kind === 'project') {
         return t.projectId === view.projectId;
@@ -295,12 +314,13 @@ export function App() {
           style={{ borderBottom: '1px solid var(--border)' }}
         >
           <div className="flex items-center gap-2.5">
-            <span
-              className="flex h-7 w-7 items-center justify-center rounded-lg"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
-            >
-              <CheckCircle2 size={16} />
-            </span>
+            <img
+              src={appIconUrl}
+              alt="TaskHub"
+              width={28}
+              height={28}
+              className="h-7 w-7 rounded-lg"
+            />
             <span className="text-[15px] font-bold tracking-tight">TaskHub</span>
           </div>
 
@@ -416,7 +436,21 @@ export function App() {
           </div>
         </div>
 
-        <div className="p-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+        <div className="flex flex-col gap-1 p-2.5" style={{ borderTop: '1px solid var(--border)' }}>
+          <button
+            type="button"
+            onClick={() => setMobileSyncOpen(true)}
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium cursor-pointer transition-colors hover:bg-[var(--surface-hover)]"
+            style={{
+              backgroundColor: mobileSyncOpen ? 'var(--accent-soft)' : 'var(--surface)',
+              color: mobileSyncOpen ? 'var(--accent)' : 'var(--ink)',
+              border: '1px solid var(--border)',
+            }}
+          >
+            <Smartphone size={16} style={{ color: 'var(--accent)' }} />
+            Sincronizar celular
+          </button>
+
           <button
             type="button"
             onClick={() => setView({ kind: 'settings' })}
@@ -435,15 +469,30 @@ export function App() {
       {/* Área principal */}
       <main className="flex min-w-0 flex-1 flex-col">
         {view.kind === 'calendar' && (
-          <CalendarView
-            tasks={snapshot.tasks}
-            projects={snapshot.projects}
-            calendarEvents={snapshot.calendarEvents}
-            onSelectTask={(id) => setSelectedTaskId(id)}
-            onToggleTask={handleToggleTask}
-            onCreateTask={handleCreateTask}
-            onOpenExternal={(url) => window.taskHub.openExternal(url)}
-          />
+          <div className="flex min-h-0 flex-1">
+            <CalendarView
+              tasks={snapshot.tasks}
+              projects={snapshot.projects}
+              calendarEvents={snapshot.calendarEvents}
+              onSelectTask={(id) => setSelectedTaskId(id)}
+              onToggleTask={handleToggleTask}
+              onCreateTask={handleCreateTask}
+              onOpenExternal={(url) => window.taskHub.openExternal(url)}
+            />
+            {selectedTask && (
+              <TaskDetailPanel
+                task={selectedTask}
+                projects={snapshot.projects}
+                onClose={() => setSelectedTaskId(null)}
+                onUpdateTask={handleUpdateTask}
+                onDeleteTask={handleDeleteTask}
+                onSnoozeTask={handleSnoozeTask}
+                onCreateSubtask={handleAddSubtask}
+                onToggleSubtask={handleToggleSubtask}
+                onDeleteSubtask={handleDeleteSubtask}
+              />
+            )}
+          </div>
         )}
 
         {view.kind === 'settings' && (
@@ -466,6 +515,7 @@ export function App() {
               await reload();
               return res;
             }}
+            onOpenMobileSync={() => setMobileSyncOpen(true)}
             onOpenExternal={(url) => window.taskHub.openExternal(url)}
           />
         )}
@@ -675,6 +725,25 @@ export function App() {
         onClose={() => setProjectModalOpen(false)}
         onSave={handleSaveProject}
         onDelete={handleDeleteProject}
+      />
+
+      <MobileSyncModal
+        open={mobileSyncOpen}
+        pcCounts={{
+          projects: snapshot.projects.length,
+          tasks: snapshot.tasks.length,
+          subtasks: snapshot.tasks.reduce((acc, t) => acc + t.subtasks.length, 0),
+          notes: snapshot.notes.length,
+        }}
+        onClose={() => setMobileSyncOpen(false)}
+        onSynced={async (res) => {
+          await reload();
+          showToast(
+            res.direction === 'phone-to-pc'
+              ? 'Computador atualizado com os dados do celular.'
+              : 'Celular atualizado com os dados do computador.'
+          );
+        }}
       />
 
       {toast && (

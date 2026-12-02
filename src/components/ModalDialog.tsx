@@ -4,11 +4,18 @@ import { X } from 'lucide-react';
 interface ModalDialogProps {
   open: boolean;
   title: string;
+  dismissible?: boolean;
   onClose: () => void;
   children: ReactNode;
 }
 
-export function ModalDialog({ open, title, onClose, children }: ModalDialogProps) {
+export function ModalDialog({
+  open,
+  title,
+  dismissible = true,
+  onClose,
+  children,
+}: ModalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
 
@@ -23,7 +30,7 @@ export function ModalDialog({ open, title, onClose, children }: ModalDialogProps
     }
   }, [open]);
 
-  // Fallback light-dismiss quando closedBy nativo não existe
+  // Fallback light-dismiss quando closedBy nativo não existe + bloqueio de Esc quando dismissible=false
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -32,10 +39,16 @@ export function ModalDialog({ open, title, onClose, children }: ModalDialogProps
       dialog.returnValue = '';
       onClose();
     };
+    const handleCancel = (e: Event) => {
+      if (!dismissible) {
+        e.preventDefault();
+      }
+    };
     dialog.addEventListener('close', handleClose);
+    dialog.addEventListener('cancel', handleCancel);
 
     let cleanupPointer: (() => void) | undefined;
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
+    if (dismissible && !('closedBy' in HTMLDialogElement.prototype)) {
       const outside = (e: PointerEvent) => {
         const r = dialog.getBoundingClientRect();
         return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
@@ -59,28 +72,30 @@ export function ModalDialog({ open, title, onClose, children }: ModalDialogProps
 
     return () => {
       dialog.removeEventListener('close', handleClose);
+      dialog.removeEventListener('cancel', handleCancel);
       cleanupPointer?.();
     };
-  }, [onClose]);
+  }, [dismissible, onClose]);
 
   return (
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      {...({ closedby: 'any' } as Record<string, string>)}
+      {...({ closedby: dismissible ? 'any' : 'none' } as Record<string, string>)}
     >
       <div
         className="flex items-center justify-between px-5 py-4"
         style={{ borderBottom: '1px solid var(--border)' }}
       >
-        <h2 id={titleId} className="m-0 text-base font-semibold tracking-tight">
+        <h1 id={titleId} className="m-0 text-base font-semibold tracking-tight">
           {title}
-        </h2>
+        </h1>
         <button
           type="button"
+          disabled={!dismissible}
           onClick={() => dialogRef.current?.close()}
           aria-label="Fechar janela"
-          className="inline-flex h-8 w-8 items-center justify-center rounded-md border-0 bg-transparent text-inherit cursor-pointer hover:bg-[var(--surface-hover)]"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-md border-0 bg-transparent text-inherit cursor-pointer hover:bg-[var(--surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <X size={16} />
         </button>

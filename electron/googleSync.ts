@@ -372,6 +372,23 @@ export class GoogleSyncService {
             { method: 'PATCH', body: JSON.stringify(payload) }
           );
           tasksPushed++;
+
+          // Empurra subtarefas adicionadas posteriormente
+          for (const sub of task.subtasks) {
+            if (!sub.googleTaskId) {
+              const createdSub = await this.gFetch<{ id: string }>(
+                `${TASKS_API}/lists/${encodeURIComponent(targetList)}/tasks?parent=${encodeURIComponent(task.googleTaskId)}`,
+                {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    title: sub.title,
+                    status: sub.completed ? 'completed' : 'needsAction',
+                  }),
+                }
+              );
+              this.db.updateSubtaskSync(sub.id, { googleTaskId: createdSub.id });
+            }
+          }
         }
       }
 

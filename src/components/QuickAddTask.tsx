@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { Priority, Project, RecurrenceRule, TaskInput } from '../types/models';
 import { addDaysKey, todayKey } from '../utils/dates';
@@ -24,6 +24,15 @@ export function QuickAddTask({
   const [recurrence, setRecurrence] = useState<RecurrenceRule>('none');
   const [showOptions, setShowOptions] = useState(false);
 
+  // Atualiza data e projeto padrão quando o usuário troca de aba/projeto
+  useEffect(() => {
+    setDueDate(defaultDate ?? '');
+  }, [defaultDate]);
+
+  useEffect(() => {
+    setProjectId(defaultProjectId ?? '');
+  }, [defaultProjectId]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = title.trim();
@@ -32,7 +41,7 @@ export function QuickAddTask({
     await onCreate({
       title: trimmed,
       projectId: defaultProjectId !== undefined && defaultProjectId !== null ? defaultProjectId : projectId || null,
-      dueDate: dueDate || defaultDate || null,
+      dueDate: dueDate || null,
       dueTime: dueTime || null,
       priority,
       recurrence,
@@ -42,10 +51,10 @@ export function QuickAddTask({
     setDueTime('');
     setRecurrence('none');
     setPriority('medium');
-    if (!defaultDate) setDueDate('');
+    setDueDate(defaultDate ?? '');
   };
 
-  const effectiveDate = dueDate || defaultDate || '';
+  const effectiveDate = dueDate;
 
   return (
     <form

@@ -35,6 +35,71 @@ export interface GoogleTokens {
   token_type?: string;
 }
 
+export interface MobileSnapshotSubtask {
+  id: string;
+  taskId: string;
+  title: string;
+  completed: boolean;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MobileSnapshotTask {
+  id: string;
+  projectId: string | null;
+  title: string;
+  notes: string;
+  completed: boolean;
+  completedAt: string | null;
+  starred: boolean;
+  priority: Priority;
+  dueDate: string | null;
+  dueTime: string | null;
+  recurrence: RecurrenceRule;
+  reminderMinutesBefore: number;
+  lastRemindedFor: string | null;
+  snoozedUntil: string | null;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+  subtasks: MobileSnapshotSubtask[];
+}
+
+export interface MobileSnapshotProject {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  status: ProjectStatus;
+  priority: Priority;
+  deadline: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MobileSnapshotNote {
+  id: string;
+  projectId: string;
+  title: string;
+  content: string;
+  pinned: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MobileSnapshot {
+  exportedAt: string;
+  projects: MobileSnapshotProject[];
+  tasks: MobileSnapshotTask[];
+  notes: MobileSnapshotNote[];
+  settings?: {
+    theme: ThemePreference;
+    defaultReminderMinutes: number;
+    notificationsEnabled: boolean;
+  };
+}
+
 const DEFAULT_COLORS = ['#1D5B9B', '#1E7E54', '#B4690E', '#9A344B', '#5B4B8A', '#2E7D8A'];
 
 function nowIso(): string {
@@ -71,15 +136,26 @@ export function computeNextDueDate(dateStr: string, rule: RecurrenceRule): strin
 export class TaskHubDB {
   private db: DatabaseSync;
   private codec: SecretCodec;
+  private userDataDir: string;
 
   constructor(userDataDir: string, codec: SecretCodec) {
     this.codec = codec;
+    this.userDataDir = userDataDir;
     const dbPath = path.join(userDataDir, 'taskhub.db');
     this.db = new DatabaseSync(dbPath);
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.migrate();
     this.seedIfEmpty();
+  }
+
+  getUserDataDir(): string {
+    return this.userDataDir;
+  }
+
+  backupTo(destPath: string): void {
+    const escaped = destPath.replace(/'/g, "''");
+    this.db.exec(`VACUUM INTO '${escaped}';`);
   }
 
   private migrate(): void {
@@ -591,7 +667,7 @@ export class TaskHubDB {
       )
       .run(
         patch.projectId !== undefined ? patch.projectId : existing.projectId,
-        patch.title !== undefined ? patch.title.trim() : existing.title,
+        patch.title !== undefined && patch.title.trim() ? patch.title.trim() : existing.title,
         patch.notes !== undefined ? patch.notes : existing.notes,
         nextCompleted ? 1 : 0,
         nextCompletedAt,
@@ -628,23 +704,44 @@ export class TaskHubDB {
     const nextCompleted = !existing.completed;
     const updated = this.updateTask(id, { completed: nextCompleted, snoozedUntil: null });
 
-    // Se concluiu uma tarefa recorrente com data definida, agenda a próxima ocorrência automaticamente
+    // Se concluiu uma tarefa recorrente com data definida, agenda a próxima ocorrência automaticamente sem duplicar
     if (nextCompleted && existing.recurrence !== 'none' && existing.dueDate) {
       const nextDueDate = computeNextDueDate(existing.dueDate, existing.recurrence);
       if (nextDueDate) {
-        const nextTask = this.createTask({
-          projectId: existing.projectId,
-          title: existing.title,
-          notes: existing.notes,
-          starred: existing.starred,
-          priority: existing.priority,
-          dueDate: nextDueDate,
-          dueTime: existing.dueTime,
-          recurrence: existing.recurrence,
-          reminderMinutesBefore: existing.reminderMinutesBefore,
-        });
-        for (const sub of existing.subtasks) {
-          this.createSubtask(nextTask.id, sub.title);
+        const duplicate = this.db
+          .prepare(
+            `SELECT id FROM tasks
+             WHERE completed = 0
+               AND COALESCE(project_id, '') = COALESCE(?, '')
+               AND TRIM(title) = TRIM(?)
+               AND due_date = ?
+               AND COALESCE(due_time, '') = COALESCE(?, '')
+               AND recurrence = ?
+             LIMIT 1`
+          )
+          .get(
+            existing.projectId,
+            existing.title,
+            nextDueDate,
+            existing.dueTime,
+            existing.recurrence
+          );
+
+        if (!duplicate) {
+          const nextTask = this.createTask({
+            projectId: existing.projectId,
+            title: existing.title,
+            notes: existing.notes,
+            starred: existing.starred,
+            priority: existing.priority,
+            dueDate: nextDueDate,
+            dueTime: existing.dueTime,
+            recurrence: existing.recurrence,
+            reminderMinutesBefore: existing.reminderMinutesBefore,
+          });
+          for (const sub of existing.subtasks) {
+            this.createSubtask(nextTask.id, sub.title);
+          }
         }
       }
     }
@@ -780,24 +877,322 @@ export class TaskHubDB {
   }
 
   replaceCalendarEvents(events: Omit<ExternalCalendarEvent, 'id'>[]): void {
-    this.db.exec('DELETE FROM calendar_events;');
-    const stmt = this.db.prepare(
-      `INSERT INTO calendar_events (id, google_event_id, calendar_id, title, description, start_iso, end_iso, all_day, html_link, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    for (const ev of events) {
-      stmt.run(
-        randomUUID(),
-        ev.googleEventId,
-        ev.calendarId,
-        ev.title,
-        ev.description,
-        ev.startIso,
-        ev.endIso,
-        ev.allDay ? 1 : 0,
-        ev.htmlLink,
-        ev.updatedAt
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec('DELETE FROM calendar_events;');
+      const stmt = this.db.prepare(
+        `INSERT OR REPLACE INTO calendar_events (id, google_event_id, calendar_id, title, description, start_iso, end_iso, all_day, html_link, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
+      for (const ev of events) {
+        stmt.run(
+          randomUUID(),
+          ev.googleEventId,
+          ev.calendarId,
+          ev.title,
+          ev.description,
+          ev.startIso,
+          ev.endIso,
+          ev.allDay ? 1 : 0,
+          ev.htmlLink,
+          ev.updatedAt
+        );
+      }
+      this.db.exec('COMMIT;');
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  exportMobileSnapshot(preserveNotificationsEnabled = true): MobileSnapshot {
+    const projects = this.listProjects().map((p) => ({
+      id: p.id,
+      name: p.name,
+      description: p.description,
+      color: p.color,
+      status: p.status,
+      priority: p.priority,
+      deadline: p.deadline,
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+    }));
+
+    const taskRows = this.db
+      .prepare('SELECT * FROM tasks ORDER BY position ASC, created_at ASC')
+      .all() as Record<string, unknown>[];
+    const subRows = this.db
+      .prepare('SELECT * FROM subtasks ORDER BY position ASC, created_at ASC')
+      .all() as Record<string, unknown>[];
+
+    const subsByTask = new Map<string, MobileSnapshotSubtask[]>();
+    for (const sr of subRows) {
+      const sub = this.mapSubtask(sr);
+      const list = subsByTask.get(sub.taskId) ?? [];
+      list.push({
+        id: sub.id,
+        taskId: sub.taskId,
+        title: sub.title,
+        completed: sub.completed,
+        position: sub.position,
+        createdAt: sub.createdAt,
+        updatedAt: sub.updatedAt,
+      });
+      subsByTask.set(sub.taskId, list);
+    }
+
+    const tasks: MobileSnapshotTask[] = taskRows.map((tr) => {
+      const t = this.mapTask(tr, []);
+      return {
+        id: t.id,
+        projectId: t.projectId,
+        title: t.title,
+        notes: t.notes,
+        completed: t.completed,
+        completedAt: t.completedAt,
+        starred: t.starred,
+        priority: t.priority,
+        dueDate: t.dueDate,
+        dueTime: t.dueTime,
+        recurrence: t.recurrence,
+        reminderMinutesBefore: t.reminderMinutesBefore,
+        lastRemindedFor: t.lastRemindedFor,
+        snoozedUntil: t.snoozedUntil,
+        position: t.position,
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt,
+        subtasks: subsByTask.get(t.id) ?? [],
+      };
+    });
+
+    const notes: MobileSnapshotNote[] = this.listNotes().map((n) => ({
+      id: n.id,
+      projectId: n.projectId,
+      title: n.title,
+      content: n.content,
+      pinned: n.pinned,
+      createdAt: n.createdAt,
+      updatedAt: n.updatedAt,
+    }));
+
+    const settings = this.getSettings();
+    return {
+      exportedAt: nowIso(),
+      projects,
+      tasks,
+      notes,
+      settings: {
+        theme: settings.theme,
+        defaultReminderMinutes: settings.defaultReminderMinutes,
+        notificationsEnabled: preserveNotificationsEnabled,
+      },
+    };
+  }
+
+  importMobileSnapshot(snapshot: MobileSnapshot): {
+    projects: number;
+    tasks: number;
+    subtasks: number;
+    notes: number;
+  } {
+    if (!snapshot || !Array.isArray(snapshot.projects) || !Array.isArray(snapshot.tasks)) {
+      throw new Error('Snapshot do celular inválido: faltam projetos ou tarefas.');
+    }
+
+    const now = nowIso();
+    const notesInput = Array.isArray(snapshot.notes) ? snapshot.notes : [];
+    let subtaskCount = 0;
+    let noteCount = 0;
+
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      // 1. Projetos: upsert mantendo google_task_list_id
+      const existingProjIds = new Set(
+        (this.db.prepare('SELECT id FROM projects').all() as Array<{ id: string }>).map((r) => r.id)
+      );
+      const incomingProjIds = new Set<string>();
+      const upsertProj = this.db.prepare(
+        `INSERT INTO projects (id, name, description, color, status, priority, deadline, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           description = excluded.description,
+           color = excluded.color,
+           status = excluded.status,
+           priority = excluded.priority,
+           deadline = excluded.deadline,
+           updated_at = excluded.updated_at`
+      );
+      for (const p of snapshot.projects) {
+        if (!p?.id || !p.name) continue;
+        incomingProjIds.add(p.id);
+        upsertProj.run(
+          p.id,
+          String(p.name).trim(),
+          String(p.description ?? ''),
+          String(p.color || '#1D5B9B'),
+          p.status || 'active',
+          p.priority || 'medium',
+          p.deadline ?? null,
+          p.createdAt || now,
+          p.updatedAt || now
+        );
+      }
+
+      // 2. Tarefas: upsert mantendo colunas google_* do desktop
+      const existingTaskIds = new Set(
+        (this.db.prepare('SELECT id FROM tasks').all() as Array<{ id: string }>).map((r) => r.id)
+      );
+      const incomingTaskIds = new Set<string>();
+      const upsertTask = this.db.prepare(
+        `INSERT INTO tasks (
+           id, project_id, title, notes, completed, completed_at, starred, priority,
+           due_date, due_time, recurrence, reminder_minutes_before, last_reminded_for,
+           snoozed_until, position, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           project_id = excluded.project_id,
+           title = excluded.title,
+           notes = excluded.notes,
+           completed = excluded.completed,
+           completed_at = excluded.completed_at,
+           starred = excluded.starred,
+           priority = excluded.priority,
+           due_date = excluded.due_date,
+           due_time = excluded.due_time,
+           recurrence = excluded.recurrence,
+           reminder_minutes_before = excluded.reminder_minutes_before,
+           last_reminded_for = excluded.last_reminded_for,
+           snoozed_until = excluded.snoozed_until,
+           position = excluded.position,
+           updated_at = excluded.updated_at`
+      );
+      for (const t of snapshot.tasks) {
+        if (!t?.id || !t.title) continue;
+        incomingTaskIds.add(t.id);
+        const safeProjectId = t.projectId && incomingProjIds.has(t.projectId) ? t.projectId : null;
+        upsertTask.run(
+          t.id,
+          safeProjectId,
+          String(t.title).trim(),
+          String(t.notes ?? ''),
+          t.completed ? 1 : 0,
+          t.completedAt ?? null,
+          t.starred ? 1 : 0,
+          t.priority || 'medium',
+          t.dueDate ?? null,
+          t.dueTime ?? null,
+          t.recurrence || 'none',
+          typeof t.reminderMinutesBefore === 'number' ? t.reminderMinutesBefore : 10,
+          t.lastRemindedFor ?? null,
+          t.snoozedUntil ?? null,
+          typeof t.position === 'number' ? t.position : 0,
+          t.createdAt || now,
+          t.updatedAt || now
+        );
+      }
+
+      // Remove tarefas que não existem no celular
+      const delTask = this.db.prepare('DELETE FROM tasks WHERE id = ?');
+      for (const oldTid of existingTaskIds) {
+        if (!incomingTaskIds.has(oldTid)) {
+          delTask.run(oldTid);
+        }
+      }
+
+      // Remove projetos que não existem no celular (depois de atualizar/remover tarefas)
+      const delProj = this.db.prepare('DELETE FROM projects WHERE id = ?');
+      for (const oldPid of existingProjIds) {
+        if (!incomingProjIds.has(oldPid)) {
+          delProj.run(oldPid);
+        }
+      }
+
+      // 3. Subtarefas: upsert mantendo google_task_id
+      const existingSubIds = new Set(
+        (this.db.prepare('SELECT id FROM subtasks').all() as Array<{ id: string }>).map((r) => r.id)
+      );
+      const incomingSubIds = new Set<string>();
+      const upsertSub = this.db.prepare(
+        `INSERT INTO subtasks (id, task_id, title, completed, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           task_id = excluded.task_id,
+           title = excluded.title,
+           completed = excluded.completed,
+           position = excluded.position,
+           updated_at = excluded.updated_at`
+      );
+      for (const t of snapshot.tasks) {
+        if (!t?.id || !incomingTaskIds.has(t.id) || !Array.isArray(t.subtasks)) continue;
+        for (const s of t.subtasks) {
+          if (!s?.id || !s.title) continue;
+          incomingSubIds.add(s.id);
+          subtaskCount++;
+          upsertSub.run(
+            s.id,
+            t.id,
+            String(s.title).trim(),
+            s.completed ? 1 : 0,
+            typeof s.position === 'number' ? s.position : 0,
+            s.createdAt || now,
+            s.updatedAt || now
+          );
+        }
+      }
+      const delSub = this.db.prepare('DELETE FROM subtasks WHERE id = ?');
+      for (const oldSid of existingSubIds) {
+        if (!incomingSubIds.has(oldSid)) {
+          delSub.run(oldSid);
+        }
+      }
+
+      // 4. Notas de projeto
+      const existingNoteIds = new Set(
+        (this.db.prepare('SELECT id FROM project_notes').all() as Array<{ id: string }>).map((r) => r.id)
+      );
+      const incomingNoteIds = new Set<string>();
+      const upsertNote = this.db.prepare(
+        `INSERT INTO project_notes (id, project_id, title, content, pinned, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           project_id = excluded.project_id,
+           title = excluded.title,
+           content = excluded.content,
+           pinned = excluded.pinned,
+           updated_at = excluded.updated_at`
+      );
+      for (const n of notesInput) {
+        if (!n?.id || !n.projectId || !incomingProjIds.has(n.projectId)) continue;
+        incomingNoteIds.add(n.id);
+        noteCount++;
+        upsertNote.run(
+          n.id,
+          n.projectId,
+          String(n.title || 'Sem título').trim(),
+          String(n.content ?? ''),
+          n.pinned ? 1 : 0,
+          n.createdAt || now,
+          n.updatedAt || now
+        );
+      }
+      const delNote = this.db.prepare('DELETE FROM project_notes WHERE id = ?');
+      for (const oldNid of existingNoteIds) {
+        if (!incomingNoteIds.has(oldNid)) {
+          delNote.run(oldNid);
+        }
+      }
+
+      this.db.exec('COMMIT;');
+      return {
+        projects: incomingProjIds.size,
+        tasks: incomingTaskIds.size,
+        subtasks: subtaskCount,
+        notes: noteCount,
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
     }
   }
 

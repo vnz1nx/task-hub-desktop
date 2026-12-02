@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Check, Plus, Trash2, X } from 'lucide-react';
 import type { Priority, Project, RecurrenceRule, Task, TaskPatch } from '../types/models';
 
@@ -30,23 +30,78 @@ export function TaskDetailPanel({
   const [newSub, setNewSub] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const draftRef = useRef({
+    taskId: task.id,
+    savedTitle: task.title,
+    savedNotes: task.notes,
+    title: task.title,
+    notes: task.notes,
+  });
+  const onUpdateRef = useRef(onUpdateTask);
+  onUpdateRef.current = onUpdateTask;
+
+  const flushPending = useCallback(() => {
+    const d = draftRef.current;
+    const patch: TaskPatch = {};
+    const trimmed = d.title.trim();
+    if (trimmed && trimmed !== d.savedTitle) {
+      patch.title = trimmed;
+      d.savedTitle = trimmed;
+    }
+    if (d.notes !== d.savedNotes) {
+      patch.notes = d.notes;
+      d.savedNotes = d.notes;
+    }
+    if (Object.keys(patch).length > 0) {
+      void onUpdateRef.current(d.taskId, patch);
+    }
+  }, []);
+
+  // Salva rascunho pendente antes de trocar para outra tarefa
   useEffect(() => {
+    if (draftRef.current.taskId !== task.id) {
+      flushPending();
+    }
     setTitle(task.title);
     setNotes(task.notes);
     setConfirmDelete(false);
-  }, [task.id, task.title, task.notes]);
+    draftRef.current = {
+      taskId: task.id,
+      savedTitle: task.title,
+      savedNotes: task.notes,
+      title: task.title,
+      notes: task.notes,
+    };
+  }, [task.id, task.title, task.notes, flushPending]);
+
+  // Salva ao desmontar (ex.: troca de aba enquanto o painel está aberto)
+  useEffect(() => {
+    return () => {
+      flushPending();
+    };
+  }, [flushPending]);
 
   const commitTitle = () => {
     const trimmed = title.trim();
-    if (trimmed && trimmed !== task.title) {
-      onUpdateTask(task.id, { title: trimmed });
+    if (trimmed && trimmed !== draftRef.current.savedTitle) {
+      draftRef.current.savedTitle = trimmed;
+      void onUpdateTask(task.id, { title: trimmed });
+    } else if (!trimmed) {
+      setTitle(task.title);
+      draftRef.current.title = task.title;
     }
   };
 
   const commitNotes = () => {
-    if (notes !== task.notes) {
-      onUpdateTask(task.id, { notes });
+    if (notes !== draftRef.current.savedNotes) {
+      draftRef.current.savedNotes = notes;
+      void onUpdateTask(task.id, { notes });
     }
+  };
+
+  const handleClose = () => {
+    flushPending();
+    onClose();
   };
 
   const handleAddSub = async (e: React.FormEvent) => {
@@ -75,7 +130,7 @@ export function TaskDetailPanel({
         </span>
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleClose}
           aria-label="Fechar detalhes"
           className="inline-flex h-7 w-7 items-center justify-center rounded border-0 bg-transparent text-inherit cursor-pointer hover:bg-[var(--surface-hover)]"
         >
@@ -92,7 +147,10 @@ export function TaskDetailPanel({
             id="detail-title"
             type="text"
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              draftRef.current.title = e.target.value;
+            }}
             onBlur={commitTitle}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
@@ -104,7 +162,7 @@ export function TaskDetailPanel({
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
-          <div>
+          <div className="min-w-0">
             <label htmlFor="detail-date" className="mb-1 block text-xs" style={{ color: 'var(--ink-muted)' }}>
               Data
             </label>
@@ -113,10 +171,10 @@ export function TaskDetailPanel({
               type="date"
               value={task.dueDate ?? ''}
               onChange={(e) => onUpdateTask(task.id, { dueDate: e.target.value || null })}
-              className="w-full px-2.5 py-1.5 text-xs font-mono-num"
+              className="w-full min-w-0 px-2.5 py-1.5 text-xs font-mono-num"
             />
           </div>
-          <div>
+          <div className="min-w-0">
             <label htmlFor="detail-time" className="mb-1 block text-xs" style={{ color: 'var(--ink-muted)' }}>
               Horário (lembrete)
             </label>
@@ -125,13 +183,13 @@ export function TaskDetailPanel({
               type="time"
               value={task.dueTime ?? ''}
               onChange={(e) => onUpdateTask(task.id, { dueTime: e.target.value || null })}
-              className="w-full px-2.5 py-1.5 text-xs font-mono-num"
+              className="w-full min-w-0 px-2.5 py-1.5 text-xs font-mono-num"
             />
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
-          <div>
+          <div className="min-w-0">
             <label htmlFor="detail-recurrence" className="mb-1 block text-xs" style={{ color: 'var(--ink-muted)' }}>
               Repetição
             </label>
@@ -141,7 +199,7 @@ export function TaskDetailPanel({
               onChange={(e) =>
                 onUpdateTask(task.id, { recurrence: e.target.value as RecurrenceRule })
               }
-              className="w-full px-2.5 py-1.5 text-xs"
+              className="w-full min-w-0 px-2.5 py-1.5 text-xs"
             >
               <option value="none">Não repetir</option>
               <option value="daily">Todo dia</option>
@@ -150,7 +208,7 @@ export function TaskDetailPanel({
               <option value="monthly">Todo mês</option>
             </select>
           </div>
-          <div>
+          <div className="min-w-0">
             <label htmlFor="detail-reminder" className="mb-1 block text-xs" style={{ color: 'var(--ink-muted)' }}>
               Avisar antes
             </label>
@@ -160,7 +218,7 @@ export function TaskDetailPanel({
               onChange={(e) =>
                 onUpdateTask(task.id, { reminderMinutesBefore: Number(e.target.value) })
               }
-              className="w-full px-2.5 py-1.5 text-xs"
+              className="w-full min-w-0 px-2.5 py-1.5 text-xs"
             >
               <option value={0}>Na hora exata</option>
               <option value={5}>5 min antes</option>
@@ -173,7 +231,7 @@ export function TaskDetailPanel({
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
-          <div>
+          <div className="min-w-0">
             <label htmlFor="detail-project" className="mb-1 block text-xs" style={{ color: 'var(--ink-muted)' }}>
               Projeto
             </label>
@@ -183,7 +241,7 @@ export function TaskDetailPanel({
               onChange={(e) =>
                 onUpdateTask(task.id, { projectId: e.target.value || null })
               }
-              className="w-full px-2.5 py-1.5 text-xs"
+              className="w-full min-w-0 px-2.5 py-1.5 text-xs"
             >
               <option value="">Sem projeto</option>
               {projects.map((p) => (
@@ -193,7 +251,7 @@ export function TaskDetailPanel({
               ))}
             </select>
           </div>
-          <div>
+          <div className="min-w-0">
             <label htmlFor="detail-priority" className="mb-1 block text-xs" style={{ color: 'var(--ink-muted)' }}>
               Prioridade
             </label>
@@ -203,7 +261,7 @@ export function TaskDetailPanel({
               onChange={(e) =>
                 onUpdateTask(task.id, { priority: e.target.value as Priority })
               }
-              className="w-full px-2.5 py-1.5 text-xs"
+              className="w-full min-w-0 px-2.5 py-1.5 text-xs"
             >
               <option value="low">Baixa</option>
               <option value="medium">Média</option>
@@ -254,7 +312,10 @@ export function TaskDetailPanel({
             id="detail-notes"
             rows={4}
             value={notes}
-            onChange={(e) => setNotes(e.target.value)}
+            onChange={(e) => {
+              setNotes(e.target.value);
+              draftRef.current.notes = e.target.value;
+            }}
             onBlur={commitNotes}
             placeholder="Links, contexto ou checklist complementar..."
             className="w-full resize-y px-3 py-2 text-xs leading-relaxed"

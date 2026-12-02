@@ -166,6 +166,40 @@ export interface SyncResult {
   eventsSynced: number;
 }
 
+export type MobileSyncDirection = 'phone-to-pc' | 'pc-to-phone';
+
+export interface MobileDeviceInfo {
+  serial: string;
+  model: string;
+  status: string;
+}
+
+export interface MobileSyncCounts {
+  projects: number;
+  tasks: number;
+  subtasks: number;
+  notes: number;
+}
+
+export interface MobileSyncStatus {
+  adbAvailable: boolean;
+  devices: MobileDeviceInfo[];
+  unauthorizedDevices: string[];
+  error?: string;
+  lastMobileSyncAt: string | null;
+  lastMobileSyncDirection: MobileSyncDirection | null;
+}
+
+export interface MobileSyncResult {
+  ok: boolean;
+  direction: MobileSyncDirection;
+  message: string;
+  syncedAt: string;
+  deviceLabel?: string;
+  backupDir?: string;
+  counts?: MobileSyncCounts;
+}
+
 export interface TaskHubApi {
   getSnapshot: () => Promise<AppSnapshot>;
   createProject: (input: ProjectInput) => Promise<Project>;
@@ -187,9 +221,12 @@ export interface TaskHubApi {
   connectGoogle: () => Promise<{ ok: boolean; email?: string; error?: string }>;
   disconnectGoogle: () => Promise<void>;
   syncGoogleNow: () => Promise<SyncResult>;
+  getMobileSyncStatus: () => Promise<MobileSyncStatus>;
+  syncWithMobile: (direction: MobileSyncDirection, serial?: string) => Promise<MobileSyncResult>;
   openExternal: (url: string) => Promise<void>;
   onDataChanged: (callback: () => void) => () => void;
   onFocusTask: (callback: (taskId: string) => void) => () => void;
+  onOpenMobileSync: (callback: () => void) => () => void;
 }
 
 declare global {

@@ -96,6 +96,7 @@ body,
 
 /* Native <dialog> modal rules */
 dialog {
+  margin: auto;
   padding: 0;
   border: 1px solid var(--border-strong);
   border-radius: 12px;

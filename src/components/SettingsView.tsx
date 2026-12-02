@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Cloud, ExternalLink, RefreshCw, Unlink } from 'lucide-react';
+import { Bell, CheckCircle2, Cloud, ExternalLink, RefreshCw, Smartphone, Unlink } from 'lucide-react';
 import type { AppSettings, SettingsPatch, SyncResult, ThemePreference } from '../types/models';
 
 interface SettingsViewProps {
@@ -9,6 +9,7 @@ interface SettingsViewProps {
   onConnectGoogle: () => Promise<{ ok: boolean; email?: string; error?: string }>;
   onDisconnectGoogle: () => Promise<void>;
   onSyncGoogle: () => Promise<SyncResult>;
+  onOpenMobileSync: () => void;
   onOpenExternal: (url: string) => void;
 }
 
@@ -19,6 +20,7 @@ export function SettingsView({
   onConnectGoogle,
   onDisconnectGoogle,
   onSyncGoogle,
+  onOpenMobileSync,
   onOpenExternal,
 }: SettingsViewProps) {
   const [clientId, setClientId] = useState(settings.googleClientId);
@@ -26,10 +28,16 @@ export function SettingsView({
   const [calendarId, setCalendarId] = useState(settings.googleCalendarId);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [systemIsDark, setSystemIsDark] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+  );
 
-  const systemIsDark =
-    typeof window !== 'undefined' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches;
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemIsDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
     setClientId(settings.googleClientId);
@@ -222,6 +230,32 @@ export function SettingsView({
           </div>
         </section>
 
+        {/* Sincronização com Celular */}
+        <section
+          className="rounded-xl p-5"
+          style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Smartphone size={17} style={{ color: 'var(--accent)' }} />
+              <h2 className="m-0 text-sm font-semibold">TaskHub Mobile (Celular Android)</h2>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenMobileSync}
+              className="inline-flex items-center gap-1.5 rounded-lg border-0 px-3.5 py-2 text-xs font-semibold cursor-pointer"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
+            >
+              <Smartphone size={13} />
+              Sincronizar celular
+            </button>
+          </div>
+          <p className="m-0 text-xs leading-relaxed" style={{ color: 'var(--ink-muted)', maxWidth: '64ch' }}>
+            Conecte seu celular via USB (ou ADB Wi-Fi) para escolher entre atualizar o computador com os
+            dados do celular ou enviar os dados do computador para o celular, com backup automático.
+          </p>
+        </section>
+
         {/* Google Sync */}
         <section
           className="rounded-xl p-5"
@@ -253,8 +287,7 @@ export function SettingsView({
 
           <p className="mt-0 mb-4 text-xs leading-relaxed" style={{ color: 'var(--ink-muted)', maxWidth: '64ch' }}>
             Suas listas e subtarefas sincronizam com o Google Tarefas. Tarefas com horário ou repetição
-            também entram no Google Agenda (e aparecem automaticamente no Calendário do Windows se sua
-            conta Google estiver vinculada no Novo Outlook).
+            também entram no Google Agenda.
           </p>
 
           <form onSubmit={handleSaveGoogleCreds} className="flex flex-col gap-3">
@@ -276,7 +309,7 @@ export function SettingsView({
               <label htmlFor="g-client-secret" className="mb-1 block text-xs font-medium">
                 Google OAuth Client Secret{' '}
                 {settings.googleClientSecretConfigured && (
-                  <span style={{ color: 'var(--ok)' }}>(já salvo com criptografia DPAPI)</span>
+                  <span style={{ color: 'var(--ok)' }}>(salvo com criptografia do sistema)</span>
                 )}
               </label>
               <input

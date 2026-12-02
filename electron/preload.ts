@@ -22,6 +22,8 @@ const api: TaskHubApi = {
   connectGoogle: () => ipcRenderer.invoke('google:connect'),
   disconnectGoogle: () => ipcRenderer.invoke('google:disconnect'),
   syncGoogleNow: () => ipcRenderer.invoke('google:syncNow'),
+  getMobileSyncStatus: () => ipcRenderer.invoke('mobileSync:status'),
+  syncWithMobile: (direction, serial) => ipcRenderer.invoke('mobileSync:run', direction, serial),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   onDataChanged: (callback) => {
     const listener = () => callback();
@@ -32,6 +34,11 @@ const api: TaskHubApi = {
     const listener = (_event: Electron.IpcRendererEvent, taskId: string) => callback(taskId);
     ipcRenderer.on('app:focusTask', listener);
     return () => ipcRenderer.removeListener('app:focusTask', listener);
+  },
+  onOpenMobileSync: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('app:openMobileSync', listener);
+    return () => ipcRenderer.removeListener('app:openMobileSync', listener);
   },
 };
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pin, Plus, Trash2 } from 'lucide-react';
 import type { NoteInput, NotePatch, ProjectNote } from '../types/models';
 
@@ -24,19 +24,77 @@ export function ProjectNotesView({
 
   const activeNote = notes.find((n) => n.id === activeId) ?? notes[0] ?? null;
 
+  const draftRef = useRef<{
+    noteId: string | null;
+    savedTitle: string;
+    savedContent: string;
+    title: string;
+    content: string;
+  }>({
+    noteId: null,
+    savedTitle: '',
+    savedContent: '',
+    title: '',
+    content: '',
+  });
+  const onUpdateRef = useRef(onUpdateNote);
+  onUpdateRef.current = onUpdateNote;
+
+  const flushDraft = useCallback(async () => {
+    const d = draftRef.current;
+    if (!d.noteId) return;
+    const normalizedTitle = d.title.trim() || 'Sem título';
+    if (normalizedTitle === d.savedTitle && d.content === d.savedContent) return;
+    d.savedTitle = normalizedTitle;
+    d.savedContent = d.content;
+    setSaving(true);
+    try {
+      await onUpdateRef.current(d.noteId, {
+        title: normalizedTitle,
+        content: d.content,
+      });
+    } finally {
+      setSaving(false);
+    }
+  }, []);
+
   useEffect(() => {
+    if (draftRef.current.noteId && draftRef.current.noteId !== (activeNote?.id ?? null)) {
+      void flushDraft();
+    }
     if (activeNote) {
       setActiveId(activeNote.id);
       setDraftTitle(activeNote.title);
       setDraftContent(activeNote.content);
+      draftRef.current = {
+        noteId: activeNote.id,
+        savedTitle: activeNote.title,
+        savedContent: activeNote.content,
+        title: activeNote.title,
+        content: activeNote.content,
+      };
     } else {
       setActiveId(null);
       setDraftTitle('');
       setDraftContent('');
+      draftRef.current = {
+        noteId: null,
+        savedTitle: '',
+        savedContent: '',
+        title: '',
+        content: '',
+      };
     }
-  }, [activeNote?.id, projectId]);
+  }, [activeNote?.id, activeNote?.updatedAt, projectId, flushDraft]);
+
+  useEffect(() => {
+    return () => {
+      void flushDraft();
+    };
+  }, [flushDraft]);
 
   const handleNewNote = async () => {
+    await flushDraft();
     const created = await onCreateNote({
       projectId,
       title: 'Nova anotação',
@@ -46,19 +104,32 @@ export function ProjectNotesView({
     setActiveId(created.id);
     setDraftTitle(created.title);
     setDraftContent(created.content);
+    draftRef.current = {
+      noteId: created.id,
+      savedTitle: created.title,
+      savedContent: created.content,
+      title: created.title,
+      content: created.content,
+    };
   };
 
   const handleSave = async () => {
-    if (!activeNote) return;
-    setSaving(true);
-    try {
-      await onUpdateNote(activeNote.id, {
-        title: draftTitle.trim() || 'Sem título',
-        content: draftContent,
-      });
-    } finally {
-      setSaving(false);
-    }
+    await flushDraft();
+  };
+
+  const handleSelectNote = (note: ProjectNote) => {
+    if (note.id === activeNote?.id) return;
+    void flushDraft();
+    setActiveId(note.id);
+    setDraftTitle(note.title);
+    setDraftContent(note.content);
+    draftRef.current = {
+      noteId: note.id,
+      savedTitle: note.title,
+      savedContent: note.content,
+      title: note.title,
+      content: note.content,
+    };
   };
 
   return (
@@ -91,11 +162,7 @@ export function ProjectNotesView({
                 <button
                   key={note.id}
                   type="button"
-                  onClick={() => {
-                    setActiveId(note.id);
-                    setDraftTitle(note.title);
-                    setDraftContent(note.content);
-                  }}
+                  onClick={() => handleSelectNote(note)}
                   className="flex flex-col gap-1 border-0 px-3.5 py-3 text-left cursor-pointer"
                   style={{
                     borderBottom: '1px solid var(--border)',
@@ -128,7 +195,10 @@ export function ProjectNotesView({
                 id="note-title-input"
                 type="text"
                 value={draftTitle}
-                onChange={(e) => setDraftTitle(e.target.value)}
+                onChange={(e) => {
+                  setDraftTitle(e.target.value);
+                  draftRef.current.title = e.target.value;
+                }}
                 onBlur={handleSave}
                 className="flex-1 px-3 py-2 text-base font-semibold"
               />
@@ -171,7 +241,10 @@ export function ProjectNotesView({
             <textarea
               id="note-content-input"
               value={draftContent}
-              onChange={(e) => setDraftContent(e.target.value)}
+              onChange={(e) => {
+                setDraftContent(e.target.value);
+                draftRef.current.content = e.target.value;
+              }}
               onBlur={handleSave}
               placeholder="Escreva ideias, referências, checklists ou anotações do projeto..."
               className="scroller min-h-[260px] flex-1 resize-none p-4 text-sm leading-relaxed"
