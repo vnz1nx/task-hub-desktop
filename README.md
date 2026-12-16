@@ -2,6 +2,11 @@
 
 ![Preview de task-hub-desktop](./docs/preview.png)
 
+| Calendário Integrado & Google Agenda | Gestão por Projetos e Notas |
+| :---: | :---: |
+| ![Calendário Integrado & Google Agenda](./docs/preview-2.png) | ![Gestão por Projetos e Notas](./docs/preview-3.png) |
+
+
 Organizador pessoal desktop **offline-first** de tarefas, projetos, notas e calendário com sincronização Google e integração com o app Android (`task-hub-mobile`).
 
 ## O que é
