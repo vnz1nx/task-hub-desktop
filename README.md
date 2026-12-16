@@ -1,6 +1,62 @@
 # TaskHub Desktop
 
-Aplicativo desktop de organização pessoal, tarefas, notas de projeto e sincronização.
+Organizador pessoal desktop **offline-first** de tarefas, projetos, notas e calendário com sincronização Google e integração com o app Android (`task-hub-mobile`).
+
+## O que é
+
+O **TaskHub Desktop** é uma aplicação multiplataforma (Linux e Windows) feita em **Electron + React + TypeScript**, projetada para ser rápida, leve em consumo de RAM e totalmente funcional sem internet, mantendo sincronização opcional com **Google Tarefas**, **Google Agenda** e **TaskHub Mobile**.
+
+## Qual necessidade atende
+
+Gerenciadores de tarefas baseados apenas em nuvem travam quando a internet oscila, consomem memória excessiva no navegador e costumam separar tarefas, calendário e anotações de projeto em ferramentas diferentes. O **TaskHub Desktop** nasceu para centralizar rotina pessoal, estudos e projetos em um app desktop leve (com aceleração de GPU desativada e limite de heap V8 para reduzir o gasto de RAM), mantendo seus dados locais seguros e sincronizáveis sob demanda.
+
+## O que oferece
+
+- **Gestão completa de tarefas e subtarefas:** criação rápida (`QuickAddTask`), prioridades, datas/horários, recorrência, favoritos, adiamento (*snooze*) e painel detalhado (`TaskDetailPanel`).
+- **Projetos e notas vinculadas (`ProjectNotesView`):** organize tarefas por projeto com cor, prazo, status e notas dedicadas.
+- **Calendário integrado (`CalendarView`):** visualização por datas para planejar entregas e compromissos.
+- **Lembretes em segundo plano (`electron/scheduler.ts`):** bandeja do sistema (*Tray*), inicialização opcional com o login (`--autostart`) e notificações locais.
+- **Sincronização Google (`electron/googleSync.ts`):** integração via OAuth 2.0 com **Google Tasks** e **Google Calendar**, protegendo credenciais com `safeStorage` do sistema operacional.
+- **Sincronização com Android (`electron/mobileSync.ts`):** envio e recebimento de snapshots entre o desktop e o app `task-hub-mobile`.
+- **Controle local (`electron/localControl.ts`):** endpoint local para integração com ferramentas do ecossistema (como o Null-Dot).
+
+## Como usar
+
+### Requisitos
+- **Node.js 20+** e **npm**
+- **Linux** (Ubuntu/Debian) ou **Windows 10/11**
+
+### Instalação e execução
+```bash
+# 1. Clonar o repositório
+git clone https://github.com/vnz1nx/task-hub-desktop.git
+cd task-hub-desktop
+
+# 2. Instalar dependências
+npm install
+
+# 3. Rodar em modo desenvolvimento
+npm run dev
+
+# Ou compilar e iniciar o app Electron
+npm start
+```
+
+### Gerar instaladores
+```bash
+# Verificação de tipos TypeScript
+npm run typecheck
+
+# Pacotes Linux (.deb e .AppImage)
+npm run dist:linux
+
+# Instalador Windows (NSIS .exe)
+npm run dist:win
+```
+
+### Stack principal
+- **Desktop:** Electron, electron-builder, esbuild
+- **Interface:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons
 
 ---
 
