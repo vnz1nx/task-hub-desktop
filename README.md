@@ -1,5 +1,7 @@
 # TaskHub Desktop
 
+![Preview de task-hub-desktop](./docs/preview.png)
+
 Organizador pessoal desktop **offline-first** de tarefas, projetos, notas e calendário com sincronização Google e integração com o app Android (`task-hub-mobile`).
 
 ## O que é
@@ -57,6 +59,12 @@ npm run dist:win
 ### Stack principal
 - **Desktop:** Electron, electron-builder, esbuild
 - **Interface:** React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons
+
+## Decisões Técnicas & Aprendizados
+
+- **Redução agressiva de consumo de RAM no Electron (`electron/main.ts`):** como a interface é 2D (listas, projetos e calendário), desativar aceleração de GPU (`app.disableHardwareAcceleration()`), limitar o heap V8 (`--max-old-space-size=160`) e restringir processos ociosos elimina ~140 MB do `gpu-process` sem perda visual.
+- **Armazenamento local offline-first + credenciais protegidas (`safeStorage`):** dados funcionam 100% sem internet e tokens OAuth 2.0 do Google ficam cifrados pelo cofre nativo do sistema operacional.
+- **Ponte local desktop ↔ Android (`mobileSync.ts`):** trocar snapshots JSON diretamente evita manter servidor pago de sincronização e mantém total privacidade dos dados do usuário.
 
 ---
 
